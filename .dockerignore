@@ -1,0 +1,15 @@
+# Keep the build context small and secrets out of the image.
+.venv/
+.git/
+.github/
+.env
+*.db
+*.pdf
+tests/
+docs/
+graphify-out/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/

@@ -1,0 +1,53 @@
+# Local stack: PostgreSQL, a one-off migration step, and the API.
+#
+#   docker compose up --build          # start everything, Swagger at http://localhost:8000/docs
+#   docker compose run --rm api python scripts/seed.py   # demo Stations + traffic
+#   docker compose down -v             # stop and delete the database volume
+#
+# Startup order is enforced: db healthy -> migrate finished successfully -> api starts.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: station
+      POSTGRES_PASSWORD: station  # local development only
+      POSTGRES_DB: station_health
+    ports:
+      - "5432:5432"  # exposed so the integration tests can run against it from the host
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U station -d station_health"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    environment: &app_env
+      DATABASE_URL: postgresql+psycopg://station:station@db:5432/station_health
+      # Local default so `docker compose up` works with no setup. Override it in a .env file;
+      # any real deployment injects it from a secret store (e.g. AWS Secrets Manager).
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-local-dev-admin-key-change-me}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    build: .
+    environment:
+      <<: *app_env
+      # Every formula/threshold setting can be overridden here, e.g.:
+      # POOR_THRESHOLD: "55"
+      # STALE_AFTER_SECONDS: "600"
+      API_BASE_URL: http://api:8000  # used by scripts/seed.py when run inside the network
+    ports:
+      - "8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:

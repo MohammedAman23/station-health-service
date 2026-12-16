@@ -1,0 +1,56 @@
+# Project metadata, dependencies and tool configuration in one place.
+# Install for development with:  pip install -e ".[dev]"
+
+[project]
+name = "station-health-service"
+version = "0.1.0"
+description = "Ingests EV charging station health reports and scores each station's network hygiene."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy>=2.0.30",
+    "psycopg[binary]>=3.2",       # PostgreSQL driver (psycopg 3), used in Docker and CI
+    "alembic>=1.13",              # versioned schema migrations
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",     # typed config from environment variables
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "pytest-cov>=5.0",
+    "httpx>=0.27",                # required by FastAPI's TestClient
+    "hypothesis>=6.100",          # property-based tests for the scoring rules
+    "ruff>=0.5",
+]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "postgres: needs a real PostgreSQL database (row locks, JSONB); skipped on SQLite",
+]
+
+[tool.coverage.run]
+source = ["app"]
+omit = ["app/main.py"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+# E/F: pyflakes + pycodestyle, I: import order, B: bugbear, UP: modern syntax, S: bandit security checks
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["B008"]  # FastAPI's Depends() in default arguments is the framework's idiom
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S311"]  # asserts, test secrets, seeded random
