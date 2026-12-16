@@ -13,6 +13,7 @@ import secrets
 from datetime import datetime
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models import StationRow, StationStateRow
@@ -40,7 +41,13 @@ def provision_station(session: Session, station_id: str, region: str, now: datet
     session.add(
         StationStateRow(station_id=station_id, score_window=[], is_poor=False, updated_at=now)
     )
-    session.flush()  # surface constraint errors here, inside the caller's transaction
+    try:
+        session.flush()  # surface constraint errors here, inside the caller's transaction
+    except IntegrityError:
+        # Lost a race: another request provisioned the same station_id between our check
+        # above and this INSERT. Same answer as the check (409), not a 500. The caller's
+        # transaction is rolled back when the error propagates.
+        raise StationAlreadyExists(station_id) from None
     return key
 
 

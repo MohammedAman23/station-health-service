@@ -1,15 +1,16 @@
 """Alembic environment: how migrations connect to the database.
 
-URL precedence: an explicit sqlalchemy.url (set by the test fixtures) wins, then the
-DATABASE_URL environment variable (Docker, CI), then the local SQLite default.
+URL precedence: an explicit sqlalchemy.url (set by the test fixtures) wins. Otherwise the
+URL is resolved exactly as the app resolves it: the DATABASE_URL environment variable
+(Docker, CI), then a local .env file, then the SQLite default.
 """
 
-import os
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import create_engine
 
+from app.config import database_url_for_migrations
 from app.db.models import Base
 
 config = context.config
@@ -21,11 +22,7 @@ target_metadata = Base.metadata
 
 
 def _url() -> str:
-    return (
-        config.get_main_option("sqlalchemy.url")
-        or os.environ.get("DATABASE_URL")
-        or "sqlite:///./station_health.db"
-    )
+    return config.get_main_option("sqlalchemy.url") or database_url_for_migrations()
 
 
 def run_migrations_offline() -> None:

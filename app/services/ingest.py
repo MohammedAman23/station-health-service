@@ -14,6 +14,8 @@ Per call, for one authenticated Station:
 The caller owns the transaction: all of this commits or rolls back together.
 """
 
+import math
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -64,6 +66,56 @@ class IngestResult:
         ]
 
 
+# Deeper than this, a quarantined payload is stored as a placeholder. Real reports are flat;
+# a deeply nested item is junk or an attack, and storing all of it buys nothing.
+_MAX_STORED_DEPTH = 64
+# A lone UTF-16 surrogate (half of a pair). json.loads accepts "\\ud800"; JSONB refuses it.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _clean_text(text: str) -> str:
+    """NUL and lone surrogates become U+FFFD, the Unicode replacement character."""
+    return _LONE_SURROGATE.sub("\ufffd", text.replace("\x00", "\ufffd"))
+
+
+def _storable(raw: Any) -> Any:
+    """A copy of a raw item that PostgreSQL JSONB can always store.
+
+    A quarantined item is kept as received, but "as received" can include values Python's
+    json module accepts and JSONB rejects: NaN and Infinity, NUL characters and lone UTF-16
+    surrogates. Storing those would fail the INSERT and turn one bad item into a 500 for the
+    whole request. Non-finite numbers are kept as strings ("nan", "inf"), bad characters
+    become U+FFFD, and anything nested deeper than _MAX_STORED_DEPTH becomes a placeholder.
+
+    Iterative, not recursive: a 2 KB payload can nest a thousand levels deep, which would
+    exhaust Python's recursion limit (code review, 2026-12-16).
+    """
+    root: list[Any] = [None]
+    # Each entry: (value to copy, container to put the copy in, key or index there, depth)
+    stack: list[tuple[Any, Any, Any, int]] = [(raw, root, 0, 0)]
+    while stack:
+        value, parent, slot, depth = stack.pop()
+        if isinstance(value, dict | list) and depth >= _MAX_STORED_DEPTH:
+            parent[slot] = f"<nested deeper than {_MAX_STORED_DEPTH} levels: not stored>"
+        elif isinstance(value, dict):
+            copy: dict[str, Any] = {}
+            parent[slot] = copy
+            for k, v in value.items():
+                stack.append((v, copy, _clean_text(str(k)), depth + 1))
+        elif isinstance(value, list):
+            items: list[Any] = [None] * len(value)
+            parent[slot] = items
+            for i, v in enumerate(value):
+                stack.append((v, items, i, depth + 1))
+        elif isinstance(value, float) and not math.isfinite(value):
+            parent[slot] = str(value)  # 'nan', 'inf', '-inf'
+        elif isinstance(value, str):
+            parent[slot] = _clean_text(value)
+        else:
+            parent[slot] = value
+    return root[0]
+
+
 def _describe(error: ValidationError) -> str:
     """Pydantic's errors as one short line: 'latency_ms: Input should be ... ; ...'."""
     parts = []
@@ -99,7 +151,7 @@ def ingest(
 
     def reject(index: int, raw: Any, reason: QuarantineReason, detail: str | None) -> None:
         result.outcomes.append(ItemOutcome(index, reason, detail))
-        quarantine.append(QuarantinedItem(station_id, reason, raw, detail, now))
+        quarantine.append(QuarantinedItem(station_id, reason, _storable(raw), detail, now))
 
     # Step 2a: the rules that need only the item itself and the clock.
     for index, raw in enumerate(items):

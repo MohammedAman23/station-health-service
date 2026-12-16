@@ -35,6 +35,13 @@ def get_now(request: Request) -> datetime:
 def get_session(request: Request) -> Iterator[Session]:
     """One transaction per request: commit if the handler returns, roll back if it raises.
 
+    Every use is declared `Depends(get_session, scope="function")`. With FastAPI's default
+    ("request") scope, the code after `yield` runs only AFTER the response has been sent, so
+    a failed commit could follow a 201 the client already received: the report is lost and
+    the Station never retries. "function" scope commits before the response goes out, so
+    the status code a client sees always matches what was saved. All declarations must be
+    identical, so one request shares one session (and one transaction).
+
     Handlers that must answer with an error status but still keep their writes (an invalid
     report is answered with 422, but its quarantine row must be saved) RETURN an error
     response instead of raising, so this commit still happens.
@@ -60,7 +67,8 @@ def require_admin(
 
 
 def require_station(
-    key: str | None = Security(station_key_header), session: Session = Depends(get_session)
+    key: str | None = Security(station_key_header),
+    session: Session = Depends(get_session, scope="function"),
 ) -> str:
     """The Station ID that owns the presented key. Unknown keys get 401 and nothing is stored."""
     station_id = authenticate_station(session, key) if key else None

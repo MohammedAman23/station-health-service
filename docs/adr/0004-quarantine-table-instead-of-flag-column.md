@@ -1,6 +1,6 @@
 # Rejected reports go to a separate quarantine table, not a flag on the reports table
 
-Every report from an authenticated Station that is not accepted (an exact duplicate, a conflicting duplicate, invalid content, a future timestamp, or a station mismatch) is stored in `quarantined_reports` with its reason and raw payload. The `health_reports` table holds only accepted reports, with a plain unique constraint on `(station_id, timestamp)`. Repeated duplicates and conflicts are worth keeping because they are anomaly signals (firmware bugs, retry storms, spoofing, clock drift). They are kept apart so no scoring or metrics query can count them by accident.
+Every report from an authenticated Station that is not accepted (an exact duplicate, a conflicting duplicate, invalid content, a future timestamp, an implausibly old timestamp, or a station mismatch) is stored in `quarantined_reports` with its reason and raw payload. The `health_reports` table holds only accepted reports, with a plain unique constraint on `(station_id, timestamp)`. Repeated duplicates and conflicts are worth keeping because they are anomaly signals (firmware bugs, retry storms, spoofing, clock drift). They are kept apart so no scoring or metrics query can count them by accident.
 
 ## Considered Options
 

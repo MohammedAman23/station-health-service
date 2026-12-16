@@ -81,4 +81,54 @@ Run on the second laptop (Windows 11, Docker Desktop 29.10, Python 3.12.10) by a
 
 - **Docs:** on the second laptop, Claude Code drafted `docs/DESIGN.md`, `README.md` and `docs/WALKTHROUGH.md` from the brief, the ADRs, the glossary and this log. Every code-level claim was checked against the code (endpoints, status codes, indexes, test counts), and the README's curl examples were run against the live stack. Phrases that claimed more than this log shows were corrected (for example, who caught the Dockerfile bug, and who wrote the ADRs). DESIGN.md is about 3,300 words, over the 4-page budget; cuts happen in the final review.
 - **graphify:** it had been installed on 15 Dec but never run. I ran it on the finished repository in code-only mode (`graphify update .`, a syntax-tree graph with no model calls) to plan the walkthrough. The graph has 547 nodes and 31 communities, and no import cycles. `ingest()` is the most connected node, which confirmed the walkthrough should be built around it. It also clustered `services/queries.py` with the database models, which shows that only ingest sits behind the repository interface. I kept that as designed: the interface exists where unit tests need a fake, and the read side is tested on a real database. It is answered in the walkthrough as an expected question. No code changed. The output (`graphify-out/`) is git-ignored.
-- **Decided:** the AI-share estimate stands (about 90% or more of the code typed by the agent, design decisions mine). The override list lives in DESIGN.md section 10 only, and the README links to it.
+- **Decided:** the AI-share estimate stands (about 90% or more of the code typed by the agent, design decisions mine). The override list lives in DESIGN.md section 9 only, and the README links to it.
+
+## 2026-12-16: Independent review, bug fixes, doc corrections
+
+**Review run** (three fresh agents, in parallel; none changed files): Claude Code's `/code-review` at `high` effort over `app/`, `tests/`, `migrations/` and `scripts/`; a cold "reader test" of DESIGN.md (the doc-coauthoring method: a fresh agent sees only the doc, answers ten likely reviewer questions, and flags contradictions, gaps and cuts); and a fact-check of README, DESIGN and WALKTHROUGH against the code and this log.
+
+**Code bugs found, reproduced, then fixed test-first (I approved all six):**
+- C1: the session dependency used FastAPI's default "request" scope, so the commit ran after the response was sent. A failed commit could follow a 201 (a lost report the Station never retries), and provisioning could return a key whose row was never saved. Reproduced with a probe on FastAPI 0.168.1. Fix: `Depends(get_session, scope="function")` everywhere, `fastapi>=0.168`. Test: a forced commit failure must return 500, not 201. It was checked to fail without the fix.
+- C2: a timestamp such as `9999-12-31T23:59:59-05:00` raised OverflowError on conversion to UTC, which Pydantic does not catch: a 500 that lost the whole batch. Fix: re-raise as ValueError, so the item is quarantined as invalid.
+- C3: `latency_ms`/`error_count` above 32-bit passed validation and failed the PostgreSQL INSERT (500). SQLite accepts them, so the SQLite tests never showed it. Fix: `le=2_147_483_647`.
+- C4: NaN/Infinity and NUL characters crashed PostgreSQL writes (JSONB and text reject them). Fix: NUL is rejected in `firmware_version`, and quarantined payloads are made JSONB-safe (non-finite numbers stored as strings, NUL as U+FFFD).
+- C5: two simultaneous provisioning requests for the same ID: the loser got a 500. Fix: an IntegrityError on flush becomes 409.
+- C6: `alembic upgrade head` on the host ignored `.env` and migrated SQLite while the app used PostgreSQL. Fix: migrations resolve the URL exactly as the app does (`database_url_for_migrations()`).
+- C2 to C4 all returned 500 on the live Docker stack before the fix and 422 (quarantined as invalid) after. Suite: 102 passed on PostgreSQL, 97% coverage; SQLite 101 passed, 1 skipped; ruff clean.
+
+**Doc corrections from the fact-check:**
+- The formula quirk is not limited to "few reports": it can occur with a full window when the flipped report's latency is about 1.5 s or more, but the drop is then tiny (97.50 to 97.37). My 16 Dec decision to leave it stands; its wording is corrected.
+- Ingest does one primary-key lookup for duplicates, so it is not "no history read".
+- The seed uses a fixed RNG, so its scores repeat on every run.
+- `/healthz` is at the root, and the spec is at `/openapi.json`.
+- The poor list cannot use the partial index for its Stale branch.
+- Smaller wording fixes: what the concurrency test proves, the 3 metrics queries, the body cap needing a declared size, and Stale meaning "no authenticated request".
+
+**From the reader test:** I added the leaked-key threat (forged healthy reports), the "422 is also quarantined" rule, 401/413 in the API table, and the Stale-vs-`is_poor` limit.
+
+**Decisions:**
+- I confirmed that I reviewed the tests as the specification and reviewed the ADRs.
+- The scoring weights stay listed as my call: the agent proposed them, and I settled them after challenging its defence (round 1 to round 2 above).
+- "Every architectural choice has an ADR" is softened to "the main ones" (keyset paging and display precision have none).
+- DESIGN.md was cut from about 3,300 to about 2,100 words: 4 pages on A4 at 10.5pt.
+- The graphify details now quoted in the README (`HealthReport` and `score_window()` next most connected; `app/domain` imports nothing outside itself) come from `graphify-out/GRAPH_REPORT.md` and a grep of the imports.
+
+## 2026-12-16: Second review pass, before the push
+
+Two more fresh reviews: `/code-review` at `high` on the uncommitted fixes, and an agent auditing the whole submission against the brief (requirements coverage, overstated claims, reviewer pitfalls). The audit found every brief requirement met.
+
+**Two gaps in my own C4 fix (code review), fixed test-first:**
+- C7: a lone UTF-16 surrogate (`"\ud800"`, valid JSON) was quarantined with the character intact, and PostgreSQL JSONB refused the INSERT: a 500. Lone surrogates now become U+FFFD like NUL. The integration test passes on SQLite either way, so it was checked on PostgreSQL to fail without the fix.
+- C8: the payload clean-up was recursive, so a roughly 2 KB item nested 1,200 levels deep raised RecursionError and lost the batch. It is now iterative, and anything deeper than 64 levels is stored as a placeholder string.
+- Result: 107 passed on PostgreSQL (97.6%), and SQLite 106 passed, 1 skipped.
+
+**Claims corrected (audit):**
+- Keyset paging does not keep a Station on its page if its score moves between requests (DESIGN, WALKTHROUGH and the `poor_stations` docstring now say so).
+- "Re-run the seed before a demo" does not work, because a rerun skips existing Stations. The docs now say to reset with `down -v`.
+- "Each was reproduced on the live stack" was true only for the PostgreSQL crashes. C1 was shown with a probe, and every fix has a test that fails without it.
+- GLOSSARY "Stale" now matches the code (no authenticated request), and the quarantine reasons in GLOSSARY and ADR 0004 now include the implausible-timestamp reason.
+- `.env.example` no longer says docker compose reads all of it.
+- The README notes bash syntax (Git Bash on Windows) and the host ports used.
+- A new limitation in DESIGN.md: a Station sending only rejected reports never goes Stale.
+
+**Correction to my 16 Dec decision entry:** it names "score latency only over online reports" as a possible fix for the formula quirk. The code already does that. The real options are to weight latency by availability, or to let availability dominate, as DESIGN.md says.

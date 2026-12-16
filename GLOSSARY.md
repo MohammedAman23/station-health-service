@@ -29,9 +29,9 @@ The condition of a **Station** whose **Hygiene Score** is below the threshold, o
 _Avoid_: Unhealthy, bad station, failing
 
 **Stale**:
-The condition of a **Station** that has sent no **Health Report** for longer than the allowed silence, so its last **Hygiene Score** can no longer be trusted.
+The condition of a **Station** that has made no authenticated request (no **Health Report**, accepted or rejected) for longer than the allowed silence, so its last **Hygiene Score** can no longer be trusted.
 _Avoid_: Dead, offline (offline is a value a Station reports; Stale is what we infer when it reports nothing)
 
 **Quarantined Report**:
-A **Health Report** from an authenticated **Station** that is kept for investigation but never counts toward a **Hygiene Score**. It always records why it was quarantined: an exact duplicate, a conflicting duplicate, invalid content, a future timestamp, or a report for a different Station.
+A **Health Report** from an authenticated **Station** that is kept for investigation but never counts toward a **Hygiene Score**. It always records why it was quarantined: an exact duplicate, a conflicting duplicate, invalid content, a future timestamp, an implausibly old timestamp (a reset clock), or a report for a different Station.
 _Avoid_: Rejected report, dead letter, bad report

@@ -1,190 +1,151 @@
 # Station Health Service: design
 
-A small service that ingests Health Reports from EV charging Stations, keeps a Hygiene Score for each Station, and tells a NOC which Stations need attention. Terms in **bold capitals** (Station, Health Report, Hygiene Score, Poor Hygiene, Stale, Quarantined Report) are defined in [`GLOSSARY.md`](../GLOSSARY.md). The six key decisions each have an ADR in [`docs/adr`](adr). This document is the overview and the "how it grows" story.
+A small service that ingests Health Reports from EV charging Stations, keeps a Hygiene Score per Station, and tells a NOC which Stations need attention. Terms are defined in [`GLOSSARY.md`](../GLOSSARY.md); the six main decisions have ADRs in [`docs/adr`](adr).
 
 ## 1. High-level architecture
 
 ```
- Station ──X-Station-Key──▶ POST /api/v1/health-reports[/batch] ─┐
- Operator ─X-Admin-Key────▶ POST /api/v1/stations (provision)    │   FastAPI (one service)
- NOC / dashboard ─────────▶ GET  /stations/{id}/health,          │   api/      HTTP, auth, schemas
-                                 /stations/poor-hygiene,         │   services/ ingest + queries
-                                 /metrics                        │   domain/   scoring, window (pure)
-                                                                 │   db/       SQLAlchemy, Alembic
-                                                                 ▼
-                                                   PostgreSQL 16 (4 tables)
+Station  -- X-Station-Key --> POST /api/v1/health-reports[/batch] --+
+Operator -- X-Admin-Key   --> POST /api/v1/stations                 +--> FastAPI service --> PostgreSQL 16
+NOC      --------------------> GET  /api/v1/stations/..., /metrics --+    api/ -> services/ -> domain/, db/
 ```
 
-One service owns the whole Station Health context and its database ([ADR 0006](adr/0006-one-microservice-for-the-station-health-context.md)). Inside it, the layers depend inwards only:
+One service owns the Station Health context and its data ([ADR 0006](adr/0006-one-microservice-for-the-station-health-context.md)). `domain/` is pure Python (report contract, formula, window). `services/ingest.py` is the **single write seam**: it takes a Station ID, raw items, a clock and a repository interface, and knows nothing about HTTP, so an SQS consumer can call it unchanged later. Endpoints use synchronous SQLAlchemy, since each request is a few short queries ([ADR 0002](adr/0002-synchronous-sqlalchemy-over-async.md)), and ingest has no queue yet, since its value only shows under load ([ADR 0001](adr/0001-synchronous-ingest-shaped-for-a-queue.md)).
 
-- `domain/` is pure Python: the report contract, the scoring formula and the scoring window. No database, no HTTP.
-- `services/ingest.py` is the single write seam. It takes a Station ID, raw items, a clock and a repository interface, and knows nothing about HTTP. Today the HTTP endpoints call it. At scale an SQS consumer calls the same function ([ADR 0001](adr/0001-synchronous-ingest-shaped-for-a-queue.md)).
-- `services/queries.py` is the read side. Every query reads `station_state` (one row per Station), never the report history.
-- `api/` is thin: auth, request limits, and mapping results to status codes.
+**One request:** authenticate the key -> lock this Station's `station_state` row -> classify each item (accepted, or one of six quarantine reasons) -> one primary-key lookup for duplicates -> insert reports and quarantined items -> merge into the stored 20-report window and rescore once -> update `last_seen_at` -> commit, *before* the response is sent.
 
-**Request flow for one report:** authenticate the Station Key -> lock that Station's `station_state` row -> validate and classify the item (accepted, or one of six quarantine reasons) -> insert into `health_reports` or `quarantined_reports` -> merge into the stored 20-report window and rescore -> update `last_seen_at` -> commit. One transaction, one Station locked, no history read.
-
-**Why synchronous ingest:** the brief asks for a small service a reviewer can start with one `docker compose up`. A queue adds a broker, a worker and eventual consistency, and its value only shows under load I cannot demonstrate locally. The code is shaped so the queue slots in without touching ingest logic (section 4).
-
-**The Hygiene Score** is 0 to 100, computed from the Station's last 20 reports:
+**Hygiene Score** (0 to 100, over the last 20 reports):
 
 ```
 score = 100 * (0.5 * availability + 0.3 * latency_factor + 0.2 * error_factor)
-availability   = share of reports that say "online"
-latency_factor = 1.0 at <= 200 ms, falling linearly to 0.0 at 1000 ms (online reports only)
-error_factor   = 1 - avg(error_count) / 10, clamped to [0, 1]
-Poor Hygiene   = score < 60, or Stale (no report for 15 minutes)
+availability   = share of reports that are "online"
+latency_factor = 1.0 at <= 200 ms average latency of ONLINE reports, linear to 0.0 at 1000 ms
+error_factor   = 1 - average error_count / 10, clamped to [0, 1]
+Poor Hygiene   = score < 60, or Stale (no authenticated request for 15 minutes)
 ```
 
-Availability weighs most because an offline charger strands a driver. Latency degrades session starts but the charger still works. Error counts are the noisiest signal, so they weigh least. Each factor is returned in the API, so an operator sees *why* a Station is poor, not just that it is. Every weight and limit is an environment variable, validated at startup (weights must sum to 1.0).
+Availability weighs most (an offline charger strands a driver), then latency (slow, but working), then errors (the noisiest signal). The API returns every factor, so an operator sees *why* a Station is poor. Weights and limits are environment variables, checked at startup.
 
 ## 2. Data model and schema
 
 | Table | Holds | Key and indexes |
 |---|---|---|
-| `stations` | The registry: who may report, and their Region. Region is master data and never comes from a report ([ADR 0003](adr/0003-provisioned-stations-with-per-station-keys.md)). | PK `station_id`; unique `key_hash` (SHA-256 of the Station Key; the key itself is never stored) |
-| `health_reports` | Accepted reports only. The source of truth for history. | PK `(station_id, ts)`: it *is* the idempotency rule, and it lets the table be range-partitioned by `ts` later. CHECK constraints on status, latency and errors. `received_at` gives ingest lag. |
-| `station_state` | One row per Station, maintained on write: latest report, `last_seen_at`, the 20-report `score_window` (JSONB), the score and its three factors, `is_poor`. | PK `station_id`; index on `last_seen_at` (Stale); **partial** index on `hygiene_score WHERE is_poor`, so the poor list stays small even when 99% of the fleet is healthy |
-| `quarantined_reports` | Every rejected report from an authenticated Station, with its reason and raw payload ([ADR 0004](adr/0004-quarantine-table-instead-of-flag-column.md)). | Index `(station_id, received_at)` for "recent rejects" and top offenders |
+| `stations` | Registry: who may report, and their Region (master data, never taken from a report, [ADR 0003](adr/0003-provisioned-stations-with-per-station-keys.md)) | PK `station_id`; unique `key_hash` (SHA-256; the key is never stored) |
+| `health_reports` | Accepted reports only: the history and source of truth | PK `(station_id, ts)`: the idempotency rule, and partition-ready by `ts` |
+| `station_state` | One row per Station: latest report, `last_seen_at`, the 20-report `score_window` (JSONB), score, factors, `is_poor` | PK `station_id`; `last_seen_at`; partial index on poor rows |
+| `quarantined_reports` | Every rejected item from an authenticated Station, with reason and raw payload ([ADR 0004](adr/0004-quarantine-table-instead-of-flag-column.md)) | `(station_id, received_at)` |
 
-Two choices are worth defending:
-
-- **Rejects go to their own table, not a flag column.** A flag means every scoring and metrics query needs `WHERE NOT is_duplicate`, and forgetting it once silently skews scores. A separate table makes that mistake impossible. Rejects are still kept because repeated duplicates, conflicts and future timestamps are anomaly signals (firmware bugs, retry storms, spoofing, clock drift).
-- **The scoring window is stored on the state row** ([ADR 0005](adr/0005-score-on-write-with-stored-window.md)). So each ingest is one insert plus one single-row update, however large the history grows. The window is stored twice, so `rebuild_state()` regenerates it from `health_reports`, and a test checks the incremental path against the rebuilt one.
-
-Timestamps are `timestamptz`, normalized to UTC on the way in, so `+05:30` and `Z` forms of the same instant are recognised as duplicates. Schema changes go through Alembic, and a test fails if the models and migrations drift apart.
+- **Rejects get their own table, not a flag column.** With a flag, every query needs `WHERE NOT is_duplicate`, and forgetting it once silently skews scores. Rejects are kept because they are anomaly signals (firmware bugs, retry storms, spoofing, clock drift).
+- **The window is stored on the state row** ([ADR 0005](adr/0005-score-on-write-with-stored-window.md)), so scoring never reads history and ingest cost does not grow with it. The price is a second copy of the window. `rebuild_state()` regenerates it from history (after a formula change or a suspected drift), and a parity test keeps both paths equal.
 
 ## 3. API design
 
-All endpoints are under `/api/v1`. The OpenAPI spec is generated by FastAPI and served at `/docs`.
+Business endpoints are under `/api/v1`. The OpenAPI spec is at `/openapi.json` (Swagger UI at `/docs`), and `/healthz` is at the root.
 
-| Method and path | Auth | Purpose |
+| Endpoint | Auth | Behaviour |
 |---|---|---|
-| `POST /stations` | `X-Admin-Key` | Provision a Station with its Region. Returns the Station Key once. |
-| `POST /health-reports` | `X-Station-Key` | One report. `201` accepted, `200` exact duplicate (a retry is a success), `403` report for a different Station, `409` conflicting duplicate, `422` invalid, future or implausible timestamp. |
-| `POST /health-reports/batch` | `X-Station-Key` | Up to 500 reports from one Station, for flushing a backlog after an outage. Partial acceptance: returns the accepted count, per-reason rejected counts and per-item errors. |
-| `GET /stations/{id}/health` | none (see section 6) | Latest report, score with its breakdown, Stale flag, recent quarantine counts. |
-| `GET /stations/poor-hygiene` | none | Poor Hygiene Stations: Stale first (they are the blind spots), then lowest score. Keyset (cursor) paging, so pages stay fast and never skip or repeat Stations while scores move. |
-| `GET /metrics` | none | Fleet and per-Region: Station count, poor count, Stale count, average score, average latency; top quarantine offenders in the last 24 hours. |
-| `GET /healthz` | none | Readiness probe: checks the database is reachable. |
+| `POST /stations` | admin key | Provision a Station and return its key once (409 if it exists) |
+| `POST /health-reports` | station key | 201 accepted; 200 exact duplicate (a retry is a success); 409 same timestamp, different content; 403 another Station's report; 422 invalid, future or pre-2020 timestamp; 401 bad key; 413 over 1 MB |
+| `POST /health-reports/batch` | station key | Up to 500 reports from one Station (backlog flush); partial acceptance with per-reason counts |
+| `GET /stations/{id}/health` | none (section 6) | Latest report, score breakdown, Stale flag, recent rejects |
+| `GET /stations/poor-hygiene` | none | Stale first, then lowest score; keyset paging, fast at any depth (a Station whose score changes between requests can move pages) |
+| `GET /metrics` | none | Fleet and per-Region counts, average score and latency, top rejecting Stations (24 h) |
 
-Rules a client can rely on:
-
-- **First write wins.** A report is identified by `(station_id, timestamp)`. This is also what makes at-least-once delivery from a queue safe later.
-- **Strict validation.** `"120"`, `120.5` and `true` are rejected for integer fields rather than coerced. Timestamps must carry a timezone. Unknown fields are ignored, so a firmware rollout that adds a field cannot take ingest down.
-- **No future timestamps, no tolerance.** A Station with a fast clock lands in quarantine as `future_timestamp` instead of vanishing. Accurate Station clocks (NTP) are an operational dependency. Timestamps before 2020 are quarantined as `implausible_timestamp` (a clock reset to 1970).
-- **Average latency in `/metrics`** is the average of each Station's window average, so one chatty Station cannot dominate its Region.
+- **First write wins** on `(station_id, timestamp)`, which also makes at-least-once queue delivery safe later.
+- **Every rejected item from an authenticated Station is quarantined,** whatever its status code. Unauthenticated requests store nothing.
+- **Strict input:** no type coercion, timezones required, unknown fields ignored (a firmware update cannot break ingest), and values the database cannot store (above 32-bit, NaN, NUL) rejected as invalid.
+- **No future timestamps, no tolerance:** a fast clock lands in quarantine instead of vanishing. Station clocks (NTP) are an operational dependency.
 
 ## 4. Scaling to 100K+ Stations
 
-The brief gives no reporting rate, so I assume **one report per Station per minute**: about 1,700 reports per second sustained, 144M rows a day.
+Assuming **one report per Station per minute** (the brief gives no rate): about 1,700 reports/s and 144M rows (roughly 20 to 25 GB) a day. Per-report cost is already constant, locks are per Station, and queries never read history. **What breaks first is write throughput on one PostgreSQL primary.** In order:
 
-**What already scales:**
-- Ingest cost is constant per report: one insert, one single-row update, no history read. The batch endpoint scores once per batch, not once per report, and a backlog report older than a full window is stored without rescoring.
-- Locks are per Station, so concurrent ingests for different Stations never wait on each other.
-- Every read hits `station_state` (100K rows), never the history. The poor list is a small partial-index scan. `/metrics` is one `GROUP BY` over 100K rows and can be cached for 30 seconds.
-- The API processes are stateless and scale horizontally behind a load balancer.
+1. **Queue the writes:** API Gateway -> SQS -> ECS consumers calling the same `ingest()` in batches. The edge answers 202, so rejection outcomes move from the response to quarantine and metrics (a versioned `/api/v2` change). A standard queue suffices: ingest is idempotent, and the window merge sorts by report time.
+2. **Partition `health_reports` by day** (`ts` is already in the key), keep 30 to 90 days hot, archive to S3 as Parquet.
+3. **Hourly per-Station roll-ups** for trends, instead of queries over raw rows.
+4. **RDS Proxy** for connections, and read replicas for the query endpoints.
 
-**What changes at scale, in order:**
-1. **Put a queue in front of the database.** API Gateway -> SQS -> ECS consumers calling the same `ingest()` function. The edge answers `202 received`, so duplicate and validation outcomes move to the quarantine table and metrics instead of the response. That is an API contract change I would version. A standard (not FIFO) queue is enough: ingest is idempotent, and the window merge sorts by report timestamp, so out-of-order delivery gives the same result. The HTTP tier becomes read-mostly and can point at read replicas.
-2. **Partition `health_reports` by day** on `ts`. The primary key already includes `ts`, which PostgreSQL requires for this. At roughly 20 to 25 GB a day, keep 30 to 90 days hot, drop old partitions in one cheap operation, and archive to S3 (Parquet) for analytics. Scoring never reads this table, so its size does not slow ingest.
-3. **Roll up history** into hourly per-Station aggregates for trends and dashboards, instead of querying raw rows.
-4. **Pool connections** (RDS Proxy or PgBouncer) once there are many consumer tasks.
-
-**Known limits I have not solved:** a site gateway reporting for many Stations would need a second kind of identity, because a batch carries one Station's reports. Stale is evaluated at read time, so nothing *happens* when a Station goes silent until someone asks (fixed by the alerting sweeper below).
+Known limits: the poor list scans `station_state` for `is_poor OR Stale` (cheap at 100K rows; at millions the Stale sweeper would store a flag so an index serves it), and a site gateway reporting for many Stations would need a second identity type.
 
 ## 5. Extensions
 
-**Proactive alerting.** Today a Station becoming poor is a value someone has to query. To make it an event:
-- Detect *transitions* on write (`is_poor` false -> true) and write them to an outbox table in the same transaction. A relay publishes them to SNS, which fans out to PagerDuty, Slack or a ticketing system. The outbox means an alert is never lost or sent for a rolled-back write.
-- Add hysteresis (go poor below 60, clear above 65) so a Station hovering at 60 does not page every few minutes.
-- Stale needs a clock, not a write. A scheduled job (EventBridge + Lambda, every minute) uses the existing `last_seen_at` index to find Stations that just went silent.
-- Group alerts: 500 Stations in one Region going Stale together is one regional incident (probably a carrier or cloud outage), not 500 pages.
+**Proactive alerting:**
 
-**Anomaly detection.** The service already collects the raw signals: quarantine counts per reason, the per-factor score breakdown and the latest firmware version per Station. Next steps, cheapest first:
-- **Firmware correlation:** `GROUP BY latest_firmware` over poor Stations. One firmware version over-represented among poor Stations is the classic bad-rollout signal, and it is one query today.
-- **Per-Station baselines:** a periodic job over the hourly roll-ups computes each Station's normal latency and error range, and flags deviations (for example, more than 3 standard deviations), so a Station that is "fine" by the fleet threshold but much worse than its own normal is caught early.
-- **Quarantine spikes:** a jump in `conflicting_duplicate` or `future_timestamp` for one Station suggests a firmware bug, clock drift or a cloned key.
+- **Transitions, not states:** when `is_poor` flips, write an **outbox** row in the same transaction, relayed to SNS, then PagerDuty or Slack. No alert is lost or sent for a rolled-back write.
+- **Hysteresis** (poor below 60, clear above 65), so a Station hovering at 60 does not page repeatedly.
+- **Stale needs a clock, not a write.** An EventBridge-scheduled Lambda finds Stations that just went silent and alerts once per silence.
+- **Grouping:** 500 Stations going Stale in one Region is one incident, not 500 pages.
 
-Fleet-wide analysis like this belongs in periodic jobs over history, not on the write path. That is the job scheduler's real home ([ADR 0005](adr/0005-score-on-write-with-stored-window.md) explains why scoring itself is not one).
+**Anomaly detection,** as periodic jobs over signals already stored:
 
-**Multi-region redundancy.** Region is already master data on each Station, which makes **cells** the natural shape: each geography gets its own full stack (API, queue, consumers, Aurora), and a Station is routed to its home cell (DNS or a thin routing layer keyed on Station ID). A cell failure then affects one geography, not the fleet. For disaster recovery within a cell, Aurora Global Database keeps a replica in a second AWS region that can be promoted (RPO of seconds, RTO of minutes). Stations buffer reports during failover, and the idempotent `(station_id, timestamp)` key makes their retries safe. The global view (fleet metrics across cells) is a read-only aggregation, not a shared database.
+- **Firmware correlation:** one `latest_firmware` version over-represented among poor Stations is the classic bad-rollout signal, and a single query today.
+- **Per-Station baselines** from the roll-ups, and **quarantine spikes** (conflicts, future timestamps: firmware bugs, clock drift or a cloned key).
+
+**Multi-region redundancy:** Regions are master data, so **cells** fit: each geography runs a full stack (API, queue, consumers, Aurora) in its own AWS region, and Stations are routed to their home cell. A cell failure hits one geography. Aurora Global Database gives each cell a promotable replica in a second AWS region (RPO seconds, RTO minutes); idempotent ingest makes failover retries safe. The fleet view aggregates cells read-only.
 
 ## 6. Security
 
-What the code does today:
-- **Per-Station keys** ([ADR 0003](adr/0003-provisioned-stations-with-per-station-keys.md)): one leaked key can only write reports for its own Station, and a report naming another Station is quarantined as `station_mismatch`. Keys are 32 random bytes, stored only as a SHA-256 hash. A slow password hash is not needed for random keys.
-- **Unknown Stations and wrong keys get 401 and nothing is stored**, so quarantine cannot be used to fill the disk.
-- **Admin key** compared in constant time, required at startup (16+ characters), and never committed (`.env` is git-ignored).
-- **Request limits:** a 1 MB body cap (413) and 500 items per batch. Strict typing on every field. All SQL goes through SQLAlchemy with bound parameters.
-- **Container:** non-root user, no compilers in the runtime image. CI runs with read-only repository permissions.
+**In the code:**
 
-Gaps, and what production would add:
-- **The read endpoints are open.** Fine for a local demo, not for production: put them behind SSO (OIDC via Cognito or the company IdP) at API Gateway or the ALB, with read-only and admin roles.
-- **Device identity:** replace static keys with mTLS device certificates (for example AWS IoT Core) or keys rotated by the asset platform. The auth check is one FastAPI dependency, so swapping it does not touch ingest logic.
-- **Rate limiting** per Station and per IP at API Gateway or WAF, so one misbehaving Station cannot starve the rest.
-- TLS terminated at the load balancer, secrets in AWS Secrets Manager, the database in private subnets, and an audit log of provisioning.
+- **Per-Station keys:** 32 random bytes, stored only as a SHA-256 hash (a slow hash is unnecessary for random keys). Wrong keys get 401 and store nothing; another Station's report gets 403.
+- **Admin key** required at startup (16+ characters), compared in constant time.
+- **Limits:** 1 MB body (when declared), 500 items per batch, strict types, bound SQL parameters, non-root container.
+
+**What remains, and the production answer:**
+
+- **A leaked Station key** can forge *healthy* reports for that Station and mask an outage, or flood quarantine. Answer: per-Station rate limits at API Gateway, the quarantine-spike alert, key rotation by re-provisioning, and later mTLS device certificates (for example AWS IoT Core). Auth is one FastAPI dependency, so ingest logic does not change.
+- **The read endpoints are open** for the demo; in production, SSO (OIDC) at the gateway with read and admin roles, plus the standard TLS, Secrets Manager and private subnets.
 
 ## 7. Testing strategy
 
-82 tests in two layers, at 97% coverage on PostgreSQL. CI fails below 90%.
+There are 107 tests at 97% coverage on PostgreSQL. CI fails below 90%.
 
-| Layer | What | How |
+- **Unit (65):** scoring, the window and the ingest rules, on an **in-memory fake repository** behind the real interface (mocks of the SQLAlchemy session would couple tests to queries). Hypothesis checks that worse latency or more errors never raises the score.
+- **Integration (42):** the HTTP API against a real database (SQLite locally, PostgreSQL 16 in CI).
+- **Safety nets for silent bugs:**
+  - models match the migrations;
+  - incremental state equals a rebuild from history;
+  - the same report sent twice at once is accepted exactly once (PostgreSQL row locks);
+  - a failed commit is never answered with 201;
+  - values PostgreSQL rejects are quarantined, not crashed on.
+
+Not yet covered: a load test (k6 or Locust).
+
+## 8. CI/CD and AWS mapping
+
+**Built** (green on GitHub Actions): `lint` (ruff) and `test` (the full suite on a PostgreSQL 16 service container, with the coverage floor) run in parallel on every push, then `docker` builds the image.
+
+**Next:** push to ECR by commit SHA; run migrations as a one-off ECS task before rollout (expand-then-contract, never on container start); blue/green ECS deploy on `/healthz`, rolling back on CloudWatch alarms (5xx, p99); manual approval from staging to production.
+
+| Concern | Today | AWS |
 |---|---|---|
-| Unit (51 tests) | Scoring, the window merge, the ingest rules | Pure functions, plus the ingest service on an **in-memory fake repository** with the same interface as the SQL one. No database, so they run in about a second. Property-based tests (Hypothesis) check that worse latency or more errors can never raise the score. |
-| Integration (31 tests) | The HTTP API end to end, against a real database | SQLite locally for speed, PostgreSQL 16 in CI. They test the SQL, constraints and transactions for real. |
-| Safety nets | The places a bug would be silent | *Migration parity*: models and Alembic migrations must match. *Rebuild parity*: the incrementally maintained `station_state` must equal one rebuilt from `health_reports`. *Concurrency* (PostgreSQL only): parallel ingests for one Station serialize on its row lock and lose nothing. |
+| Edge, TLS, throttling | Uvicorn | API Gateway or ALB, plus WAF |
+| API and ingest workers | Docker | ECS on Fargate (or EKS), one image |
+| Ingest buffer | synchronous | SQS standard queue with a dead-letter queue |
+| Database | PostgreSQL 16 | Aurora PostgreSQL, read replicas, RDS Proxy |
+| Alerting, sweeps | none | Outbox -> SNS; EventBridge + Lambda |
 
-I chose a fake repository over mocking the SQLAlchemy session because mocks couple tests to query details, so every refactor breaks them without finding bugs. Every rule settled in the design interview became a named test before its code was written.
+## 9. AI in this project
 
-Not covered, and next: a load test (Locust or k6) to confirm the per-report cost holds, and contract tests if other teams consume the API.
+I built this with Claude Code (Claude Opus). The running log is [`docs/AI_USAGE_LOG.md`](AI_USAGE_LOG.md).
 
-## 8. CI/CD
+**Validating AI-generated code:**
 
-**Built** (`.github/workflows/ci.yml`, green on GitHub Actions): on every push and pull request, `lint` (ruff check and format) and `test` (full suite against a PostgreSQL 16 service container, with the 90% coverage floor) run in parallel. `docker` builds the image only if both pass.
+- **Tests first.** The agent wrote each test before its code, and I reviewed the tests as the specification. An agent writing both can make them agree on the wrong answer.
+- **Checks aimed at silent bugs.** The parity tests and property tests above. The migration-parity test failed on its first run: NOT NULL in the model, nullable in the migration.
+- **Real infrastructure, then independent review.** PostgreSQL in CI and a Docker run on a second machine. A separate AI code-review pass found six bugs the happy-path tests missed (a commit after the response was sent; values that crashed PostgreSQL writes), and a second pass on those fixes found two more. Each got a test that fails without its fix; the PostgreSQL-only ones were also reproduced on the live stack.
 
-**Next steps for CD on AWS** (not built):
-1. Push the image to ECR, tagged with the commit SHA.
-2. Run migrations as a one-off ECS task before the rollout, never on container start (several replicas would race). Migrations follow expand-then-contract, so the old and new versions both work during a deploy.
-3. Deploy to ECS with a rolling or blue/green deployment (CodeDeploy), using `/healthz` for target health. Roll back automatically on CloudWatch alarms (5xx rate, p99 latency).
-4. Promote the same image from staging to production behind a manual approval.
+**How AI influenced the architecture.** The design came from a structured interview (`grill-with-docs`): the agent turned the brief into questions with recommended answers, and I accepted, changed or rejected each one. Where I changed its proposal:
 
-## 9. AWS mapping
+- **Duplicates:** it proposed silent drops; I kept them as signals. I suggested a flag column, it argued for a separate table, and I agreed (ADR 0004).
+- **Identity:** it proposed one shared key; I required per-Station keys tied to the Region registry (ADR 0003).
+- **Strictness:** it proposed a 5-minute clock tolerance and all-or-nothing batches; I chose strict timestamps and partial acceptance.
+- **Scoring cadence:** I proposed a periodic job; it showed the costs (detection lag, rescore spikes). I accepted scoring on write on condition it stays cheap at 100K Stations, which produced the stored window (ADR 0005).
 
-| Concern | Local today | AWS |
-|---|---|---|
-| Edge, TLS, throttling | Uvicorn | API Gateway (or ALB) + WAF |
-| API service | Docker container | ECS on Fargate (EKS if the platform already runs it) |
-| Ingest buffer | none (synchronous) | SQS standard queue, with a dead-letter queue |
-| Ingest workers | none | ECS service running the same image with a consumer entrypoint |
-| Database | PostgreSQL 16 in Docker | Aurora PostgreSQL, read replicas for queries, RDS Proxy |
-| Migrations | `migrate` compose service | One-off ECS task in the pipeline |
-| Secrets | `.env` | Secrets Manager |
-| Alerting | none | Outbox -> SNS -> PagerDuty / Slack; EventBridge-scheduled Lambda for Stale sweeps |
-| History archive, analytics | none | S3 (Parquet) + Athena |
-| Observability | stdout logs | CloudWatch (or Prometheus/Grafana/Loki) for logs, metrics and alarms |
+**Trade-offs.** AI made the breadth affordable in about a day (property and parity tests, keyset paging, CI); by hand I would have cut several. The cost: generated code can look right while being subtly wrong, so verification replaces typing, and ownership takes deliberate effort (comments in every file, an ADR per main decision). The judgement calls stayed mine: the scoring weights (proposed by the agent, settled after I challenged them), what counts as a duplicate, and what to cut.
 
-## 10. AI in this project
+## 10. Known limitations and what I cut
 
-I built this with Claude Code (Claude Opus) agents. The full running log is [`docs/AI_USAGE_LOG.md`](AI_USAGE_LOG.md), and the README summarises it.
-
-**How I validated AI-generated code.**
-- **Tests before code.** The agent wrote each test before its implementation, and I reviewed the tests as the specification. An agent that writes both can make them agree on the wrong answer, so the test is the part I read most closely.
-- **Checks for silent bugs, not just happy paths.** Migration parity, rebuild parity and the property tests exist because they target the mistakes generated code makes most easily. The migration-parity test failed on its first run: the model said `payload` NOT NULL, the migration allowed NULL. Nobody would have seen that by eye.
-- **Real infrastructure.** Unit tests run on a fake, but the integration suite runs against real PostgreSQL in CI, and the Docker stack was run and seeded before submission.
-- **Every file commented, every decision in an ADR,** so I can explain any line. That rule was mine, and it is what keeps the code mine rather than just the agent's output.
-
-**How AI influenced the architecture.** The design came out of a structured interview: the agent turned the brief into design questions, each with a recommended answer, and I accepted, changed or rejected each one. Its strength was laying out options and costs quickly. Some decisions I changed:
-- The agent proposed dropping duplicates silently. I wanted them kept as anomaly signals. My first idea was a flag column; the agent argued for a separate table, and I agreed (ADR 0004).
-- The agent proposed one shared API key. I asked for per-Station keys tied to the Region registry (ADR 0003).
-- The agent proposed a 5-minute clock-skew tolerance and all-or-nothing batches. I chose strict timestamps and partial batch acceptance.
-- I proposed scoring as a periodic job. The agent laid out its costs (detection lag, a fleet-wide rescore spike each run). I accepted scoring on write, but required it to stay cheap at 100K Stations, and that requirement produced the stored-window design (ADR 0005).
-
-**Trade-offs between AI assistance and manual coding.** AI made the breadth affordable: property tests, parity tests, keyset paging, a multi-stage Dockerfile and CI in about a day. By hand I would have cut several of those. The costs are real too. Generated code can look right while being subtly wrong, so verification time replaces typing time. And the more the agent writes, the more deliberate effort it takes to own the result. I kept the judgement calls manual: the scoring weights, what counts as a duplicate, what to cut. The agent made the mechanical work cheap.
-
-## 11. Known limitations and what I cut
-
-- **A formula quirk.** An offline report turning online can *lower* the score if its latency is very bad: availability rises, but the latency average gets much worse. It only shows with few reports in the window and extreme latency. I left it, rather than over-engineer the formula. Possible fixes are to weight latency by availability, or to make availability dominate. That is a product decision.
-- **Open read endpoints, no rate limiting, static device keys.** See section 6.
-- **No dashboard.** The brief makes it optional. `/stations/poor-hygiene` and `/metrics` are the data it would show.
-- **No alerting or anomaly jobs.** The data they need is stored, as section 5 shows.
+- **A formula quirk:** an offline report turning online can *lower* the score if its latency is far above the Station's other online reports (from about 1.5 s at defaults). With a full window the drop is small (97.50 to 97.37 in one case); with few reports it can be large. I left it rather than complicate the formula; the fix (weight latency by availability, or let availability dominate) is a product decision.
+- **Stale means silent, not broken:** a Station sending only rejected reports stays "alive" with a frozen score; the quarantine-spike alert catches it.
+- **Not built:** everything marked as next steps above, and the optional dashboard.

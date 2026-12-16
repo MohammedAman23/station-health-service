@@ -95,3 +95,20 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Settings are read once per process; tests build their own Settings instead."""
     return Settings()  # type: ignore[call-arg]  # values come from the environment
+
+
+class _DatabaseOnly(BaseSettings):
+    """Just the database URL, resolved exactly as Settings resolves it (environment, then
+    .env, then the default), without requiring the other settings such as ADMIN_API_KEY."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    database_url: str = Settings.model_fields["database_url"].default
+
+
+def database_url_for_migrations() -> str:
+    """The URL Alembic should migrate: always the same database the app connects to.
+
+    Without this, `alembic upgrade head` on the host ignored .env and migrated the default
+    SQLite file while the app connected to PostgreSQL (code review, 2026-12-16).
+    """
+    return _DatabaseOnly().database_url

@@ -7,7 +7,7 @@ version = "0.1.0"
 description = "Ingests EV charging station health reports and scores each station's network hygiene."
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi>=0.115",
+    "fastapi>=0.168",            # Depends(scope="function"): commit before the response
     "uvicorn[standard]>=0.30",
     "sqlalchemy>=2.0.30",
     "psycopg[binary]>=3.2",       # PostgreSQL driver (psycopg 3), used in Docker and CI

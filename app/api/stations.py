@@ -40,7 +40,7 @@ class ProvisionResponse(BaseModel):
 )
 def create_station(
     body: ProvisionRequest,
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     now: datetime = Depends(get_now),
 ):
     try:
@@ -60,7 +60,7 @@ def create_station(
 def list_poor_stations(
     limit: int = Query(50, ge=1, le=500),
     cursor: str | None = Query(None, description="next_cursor from the previous page"),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     now: datetime = Depends(get_now),
     settings: Settings = Depends(get_settings),
 ):
@@ -80,7 +80,7 @@ def list_poor_stations(
 )
 def get_station_health(
     station_id: str,
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     now: datetime = Depends(get_now),
     settings: Settings = Depends(get_settings),
 ):

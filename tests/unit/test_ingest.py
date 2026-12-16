@@ -214,3 +214,64 @@ def test_the_result_counts_every_reason_even_when_zero(repo):
         "implausible_timestamp": 0,
         "station_mismatch": 0,
     }
+
+
+# --- Hostile but well-formed input (code review, 2026-12-16) ---------------------------------
+# Each of these used to crash the request with a 500 and lose the whole batch. A bad item
+# must be quarantined as invalid while the rest of the batch is still accepted.
+
+
+@pytest.mark.parametrize("timestamp", ["0001-01-01T00:00:00+05:00", "9999-12-31T23:59:59-05:00"])
+def test_a_timestamp_that_overflows_utc_is_invalid_not_a_crash(repo, timestamp):
+    result = run(repo, [report(timestamp=timestamp), report()])
+    assert [o.reason and o.reason.value for o in result.outcomes] == ["invalid", None]
+
+
+@pytest.mark.parametrize("field", ["latency_ms", "error_count"])
+def test_a_count_too_large_for_the_database_column_is_invalid(repo, field):
+    # The columns are 32-bit integers; a larger value would fail the INSERT on PostgreSQL.
+    result = run(repo, [report(**{field: 2_147_483_648}), report(minute_offset=-2)])
+    assert [o.reason and o.reason.value for o in result.outcomes] == ["invalid", None]
+
+
+def test_the_largest_32_bit_count_is_still_accepted(repo):
+    result = run(repo, [report(latency_ms=2_147_483_647, error_count=2_147_483_647)])
+    assert result.accepted == 1
+
+
+def test_a_nul_character_in_firmware_version_is_invalid(repo):
+    # PostgreSQL text and JSONB cannot hold NUL, so it must never reach an INSERT.
+    result = run(repo, [report(firmware_version="1.0\x00")])
+    assert repo.reasons() == ["invalid"]
+    assert result.accepted == 0
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        "a\x00b",
+        {"k\x00": [float("nan")]},
+        "\ud800",  # a lone UTF-16 surrogate: valid JSON, rejected by JSONB
+        {"\udfff": "x"},
+    ],
+)
+def test_a_quarantined_payload_is_always_storable_as_jsonb(repo, bad):
+    import json
+
+    run(repo, [report(latency_ms=bad)])
+    payload = repo.quarantined[0].payload
+    # allow_nan=False raises on NaN/Infinity, exactly like PostgreSQL's JSONB parser.
+    text = json.dumps(payload, allow_nan=False)
+    assert "\\u0000" not in text and "\x00" not in text
+    assert not any(0xD800 <= ord(c) <= 0xDFFF for c in json.dumps(payload, ensure_ascii=False))
+
+
+def test_a_very_deeply_nested_item_is_stored_without_crashing(repo):
+    deep: list = []
+    for _ in range(1200):
+        deep = [deep]
+    result = run(repo, [deep, report()])
+    assert [o.reason and o.reason.value for o in result.outcomes] == ["invalid", None]

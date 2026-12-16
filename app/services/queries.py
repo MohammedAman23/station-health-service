@@ -199,8 +199,9 @@ def poor_stations(
     """Stations that are Stale or below the threshold: Stale first, then worst score first.
 
     Keyset pagination (R5-Q1): each page continues strictly after the last row of the previous
-    one by its sort key, so pages stay fast at any depth and do not skip or repeat Stations
-    when rows move between requests (which scores do constantly). OFFSET would do both.
+    one by its sort key, so pages stay fast at any depth and never repeat or skip a Station
+    whose sort key did not change. A Station whose score or Stale status changes between page
+    requests can move to another page; with OFFSET, every such move shifts all later rows.
     """
     stale = _stale_expr(now - stale_after)
     rank = case((stale, 0), else_=1)  # Stale Stations first: they are the blind spots

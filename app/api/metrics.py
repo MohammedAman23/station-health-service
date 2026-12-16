@@ -20,7 +20,7 @@ router = APIRouter(tags=["metrics"])
     response_model=queries.FleetMetrics,
 )
 def get_metrics(
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     now: datetime = Depends(get_now),
     settings: Settings = Depends(get_settings),
 ):
@@ -35,7 +35,7 @@ def get_metrics(
 @router.get(
     "/healthz", summary="Liveness/readiness probe (Docker, ECS, load balancer)", tags=["ops"]
 )
-def healthz(session: Session = Depends(get_session)):
+def healthz(session: Session = Depends(get_session, scope="function")):
     # Ready means "can reach the database". If not, the orchestrator stops routing here.
     try:
         session.execute(text("SELECT 1"))

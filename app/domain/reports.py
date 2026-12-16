@@ -15,6 +15,10 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 
 from app.domain.scoring import Observation
 
+# The latency_ms and error_count columns are 32-bit integers. Anything larger must be
+# rejected here as invalid, or PostgreSQL fails the INSERT and the whole request with a 500.
+INT32_MAX = 2_147_483_647
+
 # Station IDs go into URLs, logs and SQL indexes: keep them short and boring.
 StationId = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._:-]+$")]
 
@@ -48,16 +52,30 @@ class HealthReport(BaseModel):
     timestamp: AwareDatetime
     connectivity_status: ConnectivityStatus
     # strict=True rejects "120" (string), 120.5 (float) and true (bool) instead of coercing them.
-    latency_ms: int = Field(ge=0, strict=True)
-    error_count: int = Field(ge=0, strict=True)
+    latency_ms: int = Field(ge=0, le=INT32_MAX, strict=True)
+    error_count: int = Field(ge=0, le=INT32_MAX, strict=True)
     firmware_version: str = Field(min_length=1, max_length=64)
+
+    @field_validator("firmware_version")
+    @classmethod
+    def _no_nul(cls, value: str) -> str:
+        """PostgreSQL text cannot store a NUL character: reject it here, not at INSERT."""
+        if "\x00" in value:
+            raise ValueError("must not contain a NUL character")
+        return value
 
     @field_validator("timestamp")
     @classmethod
     def _to_utc(cls, value):
         """Store everything in UTC so +05:30 and Z versions of the same instant are equal,
         which is what duplicate detection relies on."""
-        return value.astimezone(UTC)
+        try:
+            return value.astimezone(UTC)
+        except OverflowError:
+            # e.g. 9999-12-31T23:59:59-05:00 is a valid ISO timestamp whose UTC instant is past
+            # year 9999. OverflowError is not a ValueError, so Pydantic would let it escape as
+            # a 500; re-raising as ValueError makes it an ordinary invalid report.
+            raise ValueError("timestamp is out of range when converted to UTC") from None
 
     def observation(self) -> Observation:
         """The slice of this report that the Hygiene Score uses."""

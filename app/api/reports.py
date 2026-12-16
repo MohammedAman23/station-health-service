@@ -89,7 +89,7 @@ def _run(session: Session, station_id: str, items: list[Any], now: datetime, set
 def post_report(
     payload: Any = Body(...),
     station_id: str = Depends(require_station),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     now: datetime = Depends(get_now),
     settings: Settings = Depends(get_settings),
 ):
@@ -133,7 +133,7 @@ def post_report(
 def post_batch(
     payload: Any = Body(...),
     station_id: str = Depends(require_station),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     now: datetime = Depends(get_now),
     settings: Settings = Depends(get_settings),
 ):

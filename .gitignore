@@ -19,3 +19,6 @@ htmlcov/
 .env
 .vscode/
 .idea/
+
+# Personal interview prep: never commit
+interview-kit/

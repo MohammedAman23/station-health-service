@@ -11,7 +11,7 @@ Stack: Python 3.12, FastAPI, SQLAlchemy 2, PostgreSQL 16, Alembic, pytest, Docke
 
 ## Run it locally (Docker)
 
-Needs Docker with Compose.
+Needs Docker with Compose. Commands below are bash: on Windows use Git Bash (in PowerShell, `curl` is a different command and `&&` and `\` line breaks do not work), or use the Swagger UI. The stack publishes ports 8000 (API) and 5432 (PostgreSQL); stop a local PostgreSQL first, or change the `5432:5432` mapping in `docker-compose.yml`.
 
 ```bash
 cp .env.example .env              # Windows: copy .env.example .env
@@ -47,7 +47,7 @@ curl -X POST http://localhost:8000/api/v1/health-reports \
   -H "X-Station-Key: <key>" -H "Content-Type: application/json" \
   -d '{"station_id": "DEMO-001", "timestamp": "2026-12-16T10:00:00Z", "connectivity_status": "online",
        "latency_ms": 120, "error_count": 0, "firmware_version": "2.4.0"}'
-# -> 201 {"status": "accepted"}
+# -> 201 {"status": "accepted", "detail": null}
 
 # 3. Read it back
 curl http://localhost:8000/api/v1/stations/DEMO-001/health
@@ -68,7 +68,7 @@ curl http://localhost:8000/api/v1/stations/DEMO-001/health
 python -m venv .venv
 source .venv/bin/activate         # Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-pytest                            # SQLite: 81 passed, 1 skipped (a PostgreSQL-only test)
+pytest                            # SQLite: 106 passed, 1 skipped (a PostgreSQL-only test)
 ruff check . && ruff format --check .
 ```
 
@@ -78,7 +78,7 @@ Against PostgreSQL, as CI does (a throwaway database on port 5433):
 docker run -d --name pg-test -e POSTGRES_USER=station -e POSTGRES_PASSWORD=station \
   -e POSTGRES_DB=station_health_test -p 5433:5432 postgres:16-alpine
 export TEST_DATABASE_URL=postgresql+psycopg://station:station@localhost:5433/station_health_test
-pytest --cov --cov-fail-under=90  # 82 passed, about 97% coverage
+pytest --cov --cov-fail-under=90  # 107 passed, about 97% coverage
 docker rm -f pg-test
 ```
 
@@ -127,11 +127,11 @@ docs/         DESIGN.md, ADRs, AI usage log, walkthrough
 - **No reporting rate is given.** For the scaling section I assumed one report per station per minute.
 - **The optional dashboard is not built.** The poor-hygiene and metrics endpoints carry the data it would show.
 
-Known limitations, and how I would handle them, are in DESIGN.md section 11.
+Known limitations, and how I would handle them, are in DESIGN.md section 10.
 
 ## AI usage notes
 
-**Tools.** Claude Code (Claude Opus) in the terminal, across the whole project: design, code, tests, Docker and CI, verification, and drafting these docs. It ran with installed skills that structure the work: `grill-with-docs` (a design interview), `graphify` (a knowledge graph of a codebase or documents) and `tdd` (test-first build).
+**Tools.** Claude Code (Claude Opus) in the terminal, across the whole project: design, code, tests, Docker and CI, verification, and drafting these docs. It ran with installed skills that structure the work: `grill-with-docs` (a design interview), `tdd` (test-first build), `graphify` (a knowledge graph of the code), and for the final review Claude Code's `/code-review` plus the reader-testing step of `doc-coauthoring` (a fresh agent reads DESIGN.md cold and answers a reviewer's questions).
 
 **Ideating before implementation.** No code was written until the design was settled.
 - **`grill-with-docs`:** the agent turned the brief into design questions, each with a recommended answer, and interviewed me over five rounds. I accepted, changed or rejected each answer. The output was `GLOSSARY.md` and the six ADRs, written before the first line of code, and every agreed rule later became a named test.
@@ -141,22 +141,24 @@ Known limitations, and how I would handle them, are in DESIGN.md section 11.
 - There are no import cycles, and `app/domain` imports nothing outside itself.
 - It clustered `services/queries.py` with the database models: only ingest sits behind the repository interface. That changed nothing in the code, but it is now an expected question, answered in the walkthrough.
 
-**Where I overrode the AI.** The agent's first proposals were often the simple, permissive option: drop duplicates silently, one shared key, a clock-skew tolerance. I changed several of them. The list, and how each change shaped the design, is in [DESIGN.md section 10](docs/DESIGN.md#10-ai-in-this-project).
+**Where I overrode the AI.** The agent's first proposals were often the simple, permissive option: drop duplicates silently, one shared key, a clock-skew tolerance. I changed several of them. The list, and how each change shaped the design, is in [DESIGN.md section 9](docs/DESIGN.md#9-ai-in-this-project).
 
-**Where AI was most helpful.** Boilerplate: models, migration, routers, Dockerfile, compose, CI. Turning each design decision into test cases. Laying out options with their costs during the design interview. It also raised one problem against its own work: the formula quirk in DESIGN.md section 11.
+**Where AI was most helpful.** Boilerplate: models, migration, routers, Dockerfile, compose, CI. Turning each design decision into test cases. Laying out options with their costs during the design interview. It also raised one problem against its own work: the formula quirk in DESIGN.md section 10.
 
 **Where it struggled or needed refinement.**
 - Drift between the model and the migration (`payload` NOT NULL in one, nullable in the other). A parity test caught it, not a reader.
 - The first Dockerfile could let a stub package shadow the real code. It was caught in review, before Docker was ever run.
 - It framed the score-cadence trade-off wrongly at first, then corrected itself: Stale detection catches silent stations whatever the scoring cadence.
+- The code it wrote passed every test on SQLite and PostgreSQL, yet an independent AI code review found six real bugs, and a second pass on the fixes found two more: the commit ran after the response was sent (a client could get 201 for a lost report), values PostgreSQL cannot store (above 32-bit, NaN, NUL, lone UTF-16 surrogates, deeply nested items, overflowing timestamps) crashed requests, a provisioning race returned 500, and migrations ignored `.env` on the host. With my approval each was fixed test-first, with a test that fails without the fix; the commit-timing bug was reproduced with a probe on FastAPI, and the PostgreSQL crashes on the running stack. A separate fact-check of these docs against the code found claims that were stronger than the code, which were corrected.
 
 **My workflow for AI suggestions.**
-1. Decide first: every architectural choice went through the interview and is recorded as an ADR (written by the agent from my answers, and reviewed by me).
+1. Decide first: every architectural choice went through the interview, and the main ones are recorded as ADRs (written by the agent from my answers, and reviewed by me).
 2. Tests before code: the agent proposed each test before writing the implementation, and I reviewed the tests as the specification.
 3. Verify on real infrastructure: the integration suite runs on PostgreSQL in CI. The Docker stack was built, migrated and seeded on a second machine before submission.
-4. Own it: every file is commented so I can explain any line, and nothing was committed without my review.
+4. Review independently: a separate code-review pass and a cold read of the design doc, then fixes test-first.
+5. Own it: every file is commented so I can explain any line, and nothing was committed without my review.
 
 **AI-generated vs human-written (rough estimate).**
 - Code, tests, Docker and CI: about 90% or more typed by the agent, to decisions and tests I reviewed.
-- Design decisions: mine. The agent proposed, and I accepted, changed or rejected each one (see DESIGN.md section 10).
+- Design decisions: mine. The agent proposed, and I accepted, changed or rejected each one (see DESIGN.md section 9).
 - Documentation: drafted by the agent from the ADRs and the log, then reviewed and cut by me.
