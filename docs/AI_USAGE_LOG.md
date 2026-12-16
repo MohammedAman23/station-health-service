@@ -64,3 +64,21 @@ Tools: Claude Code (Claude Opus) in the terminal, with these skills: `grill-with
 ## 2026-12-16: Formula quirk, decided
 
 - **I decided:** keep the formula as is. The brief says not to over-engineer, and the quirk (an offline->online flip with very bad latency can lower the score) only shows up with few reports in the window and extreme latency. It goes in DESIGN.md under known limitations / future scope, with the possible fix (score latency only over online reports, or make availability dominate) left for product to decide.
+
+## 2026-12-16: Docker, Postgres and CI verification
+
+Run on the second laptop (Windows 11, Docker Desktop 29.10, Python 3.12.10) by a Claude Code agent, following the laptop 2 checklist.
+
+- **Environment problem (not the code):** Docker Desktop would not start because WSL was not installed. Fixed by running `wsl --install` in an admin PowerShell. No reboot was needed.
+- **SQLite suite:** 81 passed, 1 skipped (the Postgres-only concurrency test). `ruff check` and `ruff format --check` are clean (CI runs both).
+- **`docker compose up --build`:** the image builds, `migrate` runs `alembic upgrade head` and exits 0, and `api` reports healthy. `/healthz` returns `{"status":"ok"}` and `/docs` returns 200.
+- **`scripts/seed.py` against the stack:** provisions 12 Stations and accepts 30 reports each. The retried report comes back `accepted` then `duplicate`, and the future timestamp gets 422 `future_timestamp`. Afterwards `/stations/poor-hygiene` lists the two degraded Stations and the flapping one (`low_score`, scores 55.7 to 58.3), `/metrics` gives per-region averages, the silent Station has `hygiene: null`, and an unknown Station returns 404.
+- **Postgres suite** (throwaway `postgres:16-alpine` on port 5433): 82 passed, 0 skipped, including `test_concurrency.py`; coverage 97.4%, above the 90% floor.
+- **Code fixes needed:** none.
+- **Noted, not changed:** a `StarletteDeprecationWarning` about `httpx` in the test client. It is harmless and was left alone (no churn the day before submission).
+
+## 2026-12-16: Docs drafted, graphify run
+
+- **Docs:** on the second laptop, Claude Code drafted `docs/DESIGN.md`, `README.md` and `docs/WALKTHROUGH.md` from the brief, the ADRs, the glossary and this log. Every code-level claim was checked against the code (endpoints, status codes, indexes, test counts), and the README's curl examples were run against the live stack. Phrases that claimed more than this log shows were corrected (for example, who caught the Dockerfile bug, and who wrote the ADRs). DESIGN.md is about 3,300 words, over the 4-page budget; cuts happen in the final review.
+- **graphify:** it had been installed on 15 Dec but never run. I ran it on the finished repository in code-only mode (`graphify update .`, a syntax-tree graph with no model calls) to plan the walkthrough. The graph has 547 nodes and 31 communities, and no import cycles. `ingest()` is the most connected node, which confirmed the walkthrough should be built around it. It also clustered `services/queries.py` with the database models, which shows that only ingest sits behind the repository interface. I kept that as designed: the interface exists where unit tests need a fake, and the read side is tested on a real database. It is answered in the walkthrough as an expected question. No code changed. The output (`graphify-out/`) is git-ignored.
+- **Decided:** the AI-share estimate stands (about 90% or more of the code typed by the agent, design decisions mine). The override list lives in DESIGN.md section 10 only, and the README links to it.

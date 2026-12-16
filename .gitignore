@@ -12,6 +12,7 @@ __pycache__/
 htmlcov/
 .mypy_cache/
 .ruff_cache/
+*.egg-info/
 *.db
 
 # Env / IDE
