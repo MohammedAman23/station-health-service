@@ -98,10 +98,10 @@ Known limits: the poor list scans `station_state` for `is_poor OR Stale` (cheap 
 
 ## 7. Testing strategy
 
-There are 108 tests at 97% coverage on PostgreSQL. CI fails below 90%.
+There are 109 tests at 97% coverage on PostgreSQL. CI fails below 90%.
 
 - **Unit (65):** scoring, the window and the ingest rules, on an **in-memory fake repository** behind the real interface (mocks of the SQLAlchemy session would couple tests to queries). Hypothesis checks that worse latency or more errors never raises the score.
-- **Integration (43):** the HTTP API against a real database (SQLite locally, PostgreSQL 16 in CI).
+- **Integration (44):** the HTTP API against a real database (SQLite locally, PostgreSQL 16 in CI).
 - **Safety nets for silent bugs:**
   - models match the migrations;
   - incremental state equals a rebuild from history;

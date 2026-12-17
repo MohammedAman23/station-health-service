@@ -13,11 +13,19 @@ from app.services.stations import authenticate_station
 
 # Declared as security schemes so Swagger UI shows an "Authorize" button for each.
 # auto_error=False: we raise our own 401 with a clear message instead of FastAPI's 403.
+# Each needs its own scheme_name: the default name is shared, and the second would overwrite
+# the first in the OpenAPI spec, leaving Swagger with no way to send X-Station-Key.
 admin_key_header = APIKeyHeader(
-    name="X-Admin-Key", auto_error=False, description="Operator key for provisioning Stations."
+    name="X-Admin-Key",
+    scheme_name="AdminKey",
+    auto_error=False,
+    description="Operator key for provisioning Stations.",
 )
 station_key_header = APIKeyHeader(
-    name="X-Station-Key", auto_error=False, description="The reporting Station's own key."
+    name="X-Station-Key",
+    scheme_name="StationKey",
+    auto_error=False,
+    description="The reporting Station's own key, returned once by POST /api/v1/stations.",
 )
 
 

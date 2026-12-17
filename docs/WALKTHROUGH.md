@@ -60,7 +60,7 @@ One line each. The ADRs hold the full argument.
   - `test_rebuild_parity.py`: the incremental state equals one rebuilt from history.
   - `test_concurrency.py`: the same report sent twice at once is accepted exactly once (PostgreSQL row locks).
   - `test_hardening.py`: the code-review fixes, including a failed commit never answered with 201, and values PostgreSQL rejects (above 32-bit, NaN, NUL, lone surrogates, deep nesting, overflowing timestamps) quarantined instead of crashing.
-- CI runs all 108 tests on PostgreSQL 16, with a 90% coverage floor. Coverage is 97%.
+- CI runs all 109 tests on PostgreSQL 16, with a 90% coverage floor. Coverage is 97%.
 
 ## 5. What I cut, and how I would do it
 

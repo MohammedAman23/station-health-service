@@ -27,7 +27,18 @@ In a second terminal, load demo data: 12 stations in 3 regions, including degrad
 docker compose run --rm api python scripts/seed.py
 ```
 
-Then try `GET /api/v1/stations/poor-hygiene`, `GET /api/v1/metrics` and `GET /api/v1/stations/BLR-003/health` in Swagger.
+Then try `GET /api/v1/stations/poor-hygiene`, `GET /api/v1/metrics` and `GET /api/v1/stations/BLR-003/health` in Swagger. Read endpoints need no key. The seeded stations stop reporting once the seed finishes, so after 15 minutes they show as Stale and join the poor-hygiene list: that is the Stale rule working.
+
+### Sending reports from Swagger
+
+Write endpoints use two different keys, and Swagger only sends a key after you enter it under **Authorize** (the padlock, top right). A missing or wrong key gives 401.
+
+1. **Provision a station with the admin key.** Click **Authorize**, enter `local-dev-admin-key-change-me` (the `ADMIN_API_KEY` in `.env`) under **AdminKey**, then call `POST /api/v1/stations` with `{"station_id": "DEMO-001", "region": "south"}`. Copy the `station_key` from the response: it is shown only once.
+2. **Report as that station with its own key.** Click **Authorize** again and paste the `station_key` under **StationKey**. The admin key is not accepted on ingest (401 `missing or invalid X-Station-Key`).
+3. **Send a report** with `POST /api/v1/health-reports`. Swagger pre-fills placeholder values (a random `station_id`, `2147483647` for the numbers): replace them. The `station_id` must be the station the key belongs to, and the timestamp must not be in the future, for example `{"station_id": "DEMO-001", "timestamp": "2026-12-17T09:30:00Z", "connectivity_status": "online", "latency_ms": 120, "error_count": 0, "firmware_version": "2.4.0"}`.
+4. **Read it back** with `GET /api/v1/stations/DEMO-001/health`.
+
+The seeded stations' keys are not printed, so provision your own station to send reports.
 
 Stop and delete the data with `docker compose down -v`.
 
@@ -53,6 +64,19 @@ curl -X POST http://localhost:8000/api/v1/health-reports \
 curl http://localhost:8000/api/v1/stations/DEMO-001/health
 ```
 
+What a single report can get back (rejected reports are kept in a quarantine table with their reason, never scored):
+
+| Response | When |
+|---|---|
+| `201 accepted` | A new report |
+| `200 duplicate` | The exact same report again (a safe retry) |
+| `401` | No key, an unknown key, or the admin key used on ingest |
+| `403 station_mismatch` | The key belongs to a different `station_id` |
+| `409 conflicting_duplicate` | Same station and timestamp, different content |
+| `409` on `POST /stations` | That `station_id` is already provisioned |
+| `422 invalid` | Bad shape or types, no timezone on the timestamp, or a number above 2147483647 (the PostgreSQL integer limit; exactly 2147483647 is accepted) |
+| `422 future_timestamp` / `implausible_timestamp` | A timestamp after server time (no tolerance), or before 2020 |
+
 | Endpoint | Purpose |
 |---|---|
 | `POST /api/v1/stations` | Provision a station and get its key (admin) |
@@ -68,7 +92,7 @@ curl http://localhost:8000/api/v1/stations/DEMO-001/health
 python -m venv .venv
 source .venv/bin/activate         # Windows: source .venv/Scripts/activate (Git Bash) or .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-pytest                            # SQLite: 107 passed, 1 skipped (a PostgreSQL-only test)
+pytest                            # SQLite: 108 passed, 1 skipped (a PostgreSQL-only test)
 ruff check . && ruff format --check .
 ```
 
@@ -79,7 +103,7 @@ docker run -d --name pg-test -e POSTGRES_USER=station -e POSTGRES_PASSWORD=stati
   -e POSTGRES_DB=station_health_test -p 5433:5432 postgres:16-alpine
 until docker exec pg-test pg_isready -U station -d station_health_test >/dev/null 2>&1; do sleep 1; done
 export TEST_DATABASE_URL=postgresql+psycopg://station:station@localhost:5433/station_health_test
-pytest --cov --cov-fail-under=90  # 108 passed, about 97% coverage
+pytest --cov --cov-fail-under=90  # 109 passed, about 97% coverage
 docker rm -f pg-test
 ```
 

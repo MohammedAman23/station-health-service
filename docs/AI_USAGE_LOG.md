@@ -146,3 +146,8 @@ Three checks before the push: a fresh clone built with `docker compose up --buil
 - ADR 0004 no longer says unauthenticated requests are logged and counted (they get 401 and nothing is stored). ADR 0006 now says only ingest sits behind the repository interface. ADR 0001 and 0005 wording now matches the code, and the open item in ADR 0005 is closed.
 - README: wait for PostgreSQL before the test run, a second terminal for the seed, and the Git Bash venv path. The WALKTHROUGH no longer cites a stale line number.
 - The compose file publishes PostgreSQL on localhost only.
+
+**Found while I tried the Swagger UI myself (same day):**
+- C10: Swagger's Authorize dialog offered only the admin key. Both key headers used FastAPI's default security scheme name, so the second overwrote the first in the OpenAPI spec, and Swagger had no way to send `X-Station-Key` (ingest always got 401 there; curl was unaffected). Each header now has its own scheme name (`AdminKey`, `StationKey`). A new test checks the spec and fails without the fix. Walked the whole flow on the live stack afterwards.
+- The README now has a step-by-step Swagger flow (admin key to provision, station key to report, replace Swagger's placeholder values) and a table of what a report can get back.
+- Result: 109 passed on PostgreSQL (97.6%), and SQLite 108 passed, 1 skipped; ruff clean.

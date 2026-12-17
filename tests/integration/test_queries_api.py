@@ -127,3 +127,16 @@ def test_the_openapi_spec_documents_the_ingest_payload(client):
     body = spec["paths"]["/api/v1/health-reports"]["post"]["requestBody"]
     props = body["content"]["application/json"]["schema"]["properties"]
     assert {"station_id", "timestamp", "connectivity_status", "latency_ms"} <= set(props)
+
+
+def test_swagger_offers_both_keys_and_each_route_asks_for_its_own(client):
+    spec = client.get("/openapi.json").json()
+    header_of = {name: s["name"] for name, s in spec["components"]["securitySchemes"].items()}
+    assert sorted(header_of.values()) == ["X-Admin-Key", "X-Station-Key"]
+
+    def headers_for(path):
+        return {header_of[name] for req in spec["paths"][path]["post"]["security"] for name in req}
+
+    assert headers_for("/api/v1/stations") == {"X-Admin-Key"}
+    assert headers_for("/api/v1/health-reports") == {"X-Station-Key"}
+    assert headers_for("/api/v1/health-reports/batch") == {"X-Station-Key"}
