@@ -36,7 +36,7 @@ Availability weighs most (an offline charger strands a driver), then latency (sl
 | `quarantined_reports` | Every rejected item from an authenticated Station, with reason and raw payload ([ADR 0004](adr/0004-quarantine-table-instead-of-flag-column.md)) | `(station_id, received_at)` |
 
 - **Rejects get their own table, not a flag column.** With a flag, every query needs `WHERE NOT is_duplicate`, and forgetting it once silently skews scores. Rejects are kept because they are anomaly signals (firmware bugs, retry storms, spoofing, clock drift).
-- **The window is stored on the state row** ([ADR 0005](adr/0005-score-on-write-with-stored-window.md)), so scoring never reads history and ingest cost does not grow with it. The price is a second copy of the window. `rebuild_state()` regenerates it from history (after a formula change or a suspected drift), and a parity test keeps both paths equal.
+- **The window is stored on the state row** ([ADR 0005](adr/0005-score-on-write-with-stored-window.md)), so scoring never reads history and ingest cost does not grow with it. The price is a second copy of the window. `rebuild_state()` regenerates it from history, and a parity test keeps both paths equal. A changed formula setting applies to each Station at its next accepted report; rescoring the whole fleet at once would loop `rebuild_state()` over Stations (not built).
 
 ## 3. API design
 
@@ -98,10 +98,10 @@ Known limits: the poor list scans `station_state` for `is_poor OR Stale` (cheap 
 
 ## 7. Testing strategy
 
-There are 107 tests at 97% coverage on PostgreSQL. CI fails below 90%.
+There are 108 tests at 97% coverage on PostgreSQL. CI fails below 90%.
 
 - **Unit (65):** scoring, the window and the ingest rules, on an **in-memory fake repository** behind the real interface (mocks of the SQLAlchemy session would couple tests to queries). Hypothesis checks that worse latency or more errors never raises the score.
-- **Integration (42):** the HTTP API against a real database (SQLite locally, PostgreSQL 16 in CI).
+- **Integration (43):** the HTTP API against a real database (SQLite locally, PostgreSQL 16 in CI).
 - **Safety nets for silent bugs:**
   - models match the migrations;
   - incremental state equals a rebuild from history;

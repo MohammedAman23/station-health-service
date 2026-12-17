@@ -1,4 +1,4 @@
-# Brief and private notes stay out of the public repo
+# Local files, not part of the submission
 *.pdf
 CLAUDE.md
 graphify-out/
@@ -20,5 +20,5 @@ htmlcov/
 .vscode/
 .idea/
 
-# Personal interview prep: never commit
+# Local files, not part of the submission
 interview-kit/

@@ -67,7 +67,7 @@ Tools: Claude Code (Claude Opus) in the terminal, with these skills: `grill-with
 
 ## 2026-12-16: Docker, Postgres and CI verification
 
-Run on the second laptop (Windows 11, Docker Desktop 29.10, Python 3.12.10) by a Claude Code agent, following the laptop 2 checklist.
+Run on the second laptop (Windows 11, Docker Desktop 29.10, Python 3.12.10) by a Claude Code agent, following a setup checklist.
 
 - **Environment problem (not the code):** Docker Desktop would not start because WSL was not installed. Fixed by running `wsl --install` in an admin PowerShell. No reboot was needed.
 - **SQLite suite:** 81 passed, 1 skipped (the Postgres-only concurrency test). `ruff check` and `ruff format --check` are clean (CI runs both).
@@ -132,3 +132,17 @@ Two more fresh reviews: `/code-review` at `high` on the uncommitted fixes, and a
 - A new limitation in DESIGN.md: a Station sending only rejected reports never goes Stale.
 
 **Correction to my 16 Dec decision entry:** it names "score latency only over online reports" as a possible fix for the formula quirk. The code already does that. The real options are to weight latency by availability, or to let availability dominate, as DESIGN.md says.
+
+## 2026-12-17: Final review before submission
+
+Three checks before the push: a fresh clone built with `docker compose up --build`, seeded, with all 25 smoke checks passing; the full suite on PostgreSQL and SQLite; and two fresh review agents (code, and docs against the code and brief). No blockers.
+
+**Fixed test-first (code review):**
+- C9: a non-ASCII `X-Admin-Key` header returned 500, because `hmac.compare_digest` refuses non-ASCII strings. It now compares bytes and returns 401. The new test fails without the fix.
+- Result: 108 passed on PostgreSQL (97.6%), and SQLite 107 passed, 1 skipped; ruff clean.
+
+**Claims corrected (docs review):**
+- `rebuild_state()` is a function, not a fleet-wide command. DESIGN.md and ADR 0005 now say a formula change applies to each Station at its next accepted report.
+- ADR 0004 no longer says unauthenticated requests are logged and counted (they get 401 and nothing is stored). ADR 0006 now says only ingest sits behind the repository interface. ADR 0001 and 0005 wording now matches the code, and the open item in ADR 0005 is closed.
+- README: wait for PostgreSQL before the test run, a second terminal for the seed, and the Git Bash venv path. The WALKTHROUGH no longer cites a stale line number.
+- The compose file publishes PostgreSQL on localhost only.

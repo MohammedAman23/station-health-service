@@ -19,7 +19,7 @@ The design was drawn so that **one function, `ingest()`, is the hub**. The code 
 |---|---|---|
 | 1 | `app/api/reports.py` `post_report()` | Thin HTTP layer: takes the raw body, calls the service, maps the outcome to a status code with the `SINGLE_STATUS` table (201, 200, 403, 409, 422). |
 | 2 | `app/api/deps.py` `require_station()` | Hashes the `X-Station-Key` and looks the Station up by that hash. Unknown key: 401, and nothing is stored. |
-| 3 | `app/services/ingest.py` `ingest()` | **Locks this Station's `station_state` row** (line 112), so a concurrent duplicate cannot slip past the check below. Locks only this Station, never the fleet. |
+| 3 | `app/services/ingest.py` `ingest()` | **Locks this Station's `station_state` row** (step 1 of `ingest()`), so a concurrent duplicate cannot slip past the check below. Locks only this Station, never the fleet. |
 | 4 | same, then `app/domain/reports.py` | Classifies each item. Pydantic `HealthReport` (strict types, timezone required, values PostgreSQL cannot store rejected) -> station mismatch -> future timestamp -> before 2020 -> duplicate or conflicting duplicate (one primary-key lookup for the whole request). Every reject goes to `quarantined_reports` with its reason, its payload made safe for JSONB. |
 | 5 | `app/domain/window.py` `merge_into_window()` | Merges accepted reports into the stored 20-report window, ordered by *report* time, so late reports land in the right place. If nothing changed (a very old backlog report), it skips rescoring. |
 | 6 | `app/domain/scoring.py` `score_window()` | Pure function: availability, latency factor, error factor, weighted sum, `is_poor`. No database, no HTTP. |
@@ -60,7 +60,7 @@ One line each. The ADRs hold the full argument.
   - `test_rebuild_parity.py`: the incremental state equals one rebuilt from history.
   - `test_concurrency.py`: the same report sent twice at once is accepted exactly once (PostgreSQL row locks).
   - `test_hardening.py`: the code-review fixes, including a failed commit never answered with 201, and values PostgreSQL rejects (above 32-bit, NaN, NUL, lone surrogates, deep nesting, overflowing timestamps) quarantined instead of crashing.
-- CI runs all 107 tests on PostgreSQL 16, with a 90% coverage floor. Coverage is 97%.
+- CI runs all 108 tests on PostgreSQL 16, with a 90% coverage floor. Coverage is 97%.
 
 ## 5. What I cut, and how I would do it
 

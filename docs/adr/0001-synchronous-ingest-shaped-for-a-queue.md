@@ -1,6 +1,6 @@
 # Synchronous ingest now, shaped so a queue can replace the HTTP path later
 
-The service writes each Health Report to PostgreSQL inside the HTTP request. All ingest logic (validate, store, rescore) sits behind one service function that takes reports and a database session and knows nothing about HTTP. At 100K+ Stations, the plan is API Gateway/ALB -> SQS -> ECS consumers -> Aurora PostgreSQL, and the consumer calls that same function unchanged. We chose synchronous for now because the brief asks for a small service and a reviewer must be able to run it with one `docker compose up`. A queue would add a broker, a worker process and eventual-consistency semantics that would cost more to build and test than they would show.
+The service writes each Health Report to PostgreSQL inside the HTTP request. All ingest logic (validate, store, rescore) sits behind one service function that takes raw report items and a repository interface and knows nothing about HTTP. At 100K+ Stations, the plan is API Gateway/ALB -> SQS -> ECS consumers -> Aurora PostgreSQL, and the consumer calls that same function unchanged. We chose synchronous for now because the brief asks for a small service and a reviewer must be able to run it with one `docker compose up`. A queue would add a broker, a worker process and eventual-consistency semantics that would cost more to build and test than they would show.
 
 ## Considered Options
 

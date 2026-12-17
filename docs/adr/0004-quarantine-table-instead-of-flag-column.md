@@ -10,6 +10,6 @@ Every report from an authenticated Station that is not accepted (an exact duplic
 ## Consequences
 
 - Duplicate handling: the first write wins. An exact repeat returns 200 `duplicate`, because a retry is a success. A conflicting payload for the same `(station_id, timestamp)` returns 409, because it is contradictory data and retrying will not fix it.
-- Only authenticated Stations reach quarantine. Unauthenticated garbage is logged and counted, never stored, so quarantine cannot be used to fill the disk.
+- Only authenticated Stations reach quarantine. Unauthenticated requests get 401 and nothing is stored, so quarantine cannot be used to fill the disk. (Counting them belongs at the gateway or in access logs.)
 - Quarantine can have a shorter retention period than `health_reports`.
 - Strict rule: no future timestamps, with no tolerance. A Station with a fast clock lands in quarantine as `future_timestamp` rather than vanishing. Accurate Station clocks (NTP) are a documented operational dependency.

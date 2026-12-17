@@ -1,6 +1,6 @@
 # Score on write, with each Station's scoring window stored on its state row
 
-The Hygiene Score is recomputed whenever a Station's reports are accepted. The last 20 observations live as a small ordered JSON array on the Station's `station_state` row, so each ingest costs one insert into `health_reports` plus one single-row update. Scoring never reads `health_reports`, so the per-report cost stays constant however large the history grows. A batch is merged into the window and scored once per Station, not once per report. A late or backlog report older than the oldest entry in a full window is stored without rescoring, because it cannot change the score. "List Poor Hygiene Stations" is therefore an indexed read of `station_state`.
+The Hygiene Score is recomputed whenever a Station's reports are accepted. The last 20 observations live as a small ordered JSON array on the Station's `station_state` row, so each ingest costs one insert into `health_reports` plus one single-row update. Scoring never reads `health_reports`, so the per-report cost stays constant however large the history grows. A batch is merged into the window and scored once per Station, not once per report. A late or backlog report older than the oldest entry in a full window is stored without rescoring, because it cannot change the score. "List Poor Hygiene Stations" is therefore a read of `station_state` only, never of history.
 
 ## Considered Options
 
@@ -11,8 +11,8 @@ The Hygiene Score is recomputed whenever a Station's reports are accepted. The l
 
 ## Consequences
 
-- The window is stored twice. `health_reports` stays the source of truth, and `rebuild_state(station_id)` regenerates a Station's state from it. That covers a formula change, a bug fix, or a suspected drift, and it is tested against the incremental path.
+- The window is stored twice. `health_reports` stays the source of truth, and `rebuild_state(station_id)` regenerates a Station's state from it. It is tested against the incremental path. It is a function, not yet a fleet-wide command: after a formula change, each Station picks up the new settings at its next accepted report, and a fleet rescore would loop `rebuild_state()` over Stations.
 - Concurrent writes for the same Station serialize on its `station_state` row lock. This is harmless because a Station reports rarely compared with the fleet total.
 - At scale the same function runs inside SQS consumers, once per consumed batch. Scoring then scales horizontally with consumer count. A FIFO queue grouped by `station_id` would keep each Station's reports in order if needed.
 - Scores are stored unrounded. The API returns them to 2 decimals. The poor flag compares the unrounded value, so 59.996 is poor even though it displays as 60.00.
-- To be re-checked during testing: whether the stored window and the batch path stay simple enough to justify themselves against the plain re-read.
+- Re-checked during testing: the stored window stayed, and the parity test (`tests/integration/test_rebuild_parity.py`) guards it against a plain re-read.

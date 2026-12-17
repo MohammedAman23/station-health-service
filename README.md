@@ -21,7 +21,7 @@ docker compose up --build         # PostgreSQL, then migrations, then the API
 - Swagger UI: http://localhost:8000/docs (the OpenAPI spec is at `/openapi.json`)
 - Health probe: http://localhost:8000/healthz
 
-Load demo data: 12 stations in 3 regions, including degraded, flapping and silent ones.
+In a second terminal, load demo data: 12 stations in 3 regions, including degraded, flapping and silent ones.
 
 ```bash
 docker compose run --rm api python scripts/seed.py
@@ -66,9 +66,9 @@ curl http://localhost:8000/api/v1/stations/DEMO-001/health
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate         # Windows PowerShell: .venv\Scripts\Activate.ps1
+source .venv/bin/activate         # Windows: source .venv/Scripts/activate (Git Bash) or .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-pytest                            # SQLite: 106 passed, 1 skipped (a PostgreSQL-only test)
+pytest                            # SQLite: 107 passed, 1 skipped (a PostgreSQL-only test)
 ruff check . && ruff format --check .
 ```
 
@@ -77,8 +77,9 @@ Against PostgreSQL, as CI does (a throwaway database on port 5433):
 ```bash
 docker run -d --name pg-test -e POSTGRES_USER=station -e POSTGRES_PASSWORD=station \
   -e POSTGRES_DB=station_health_test -p 5433:5432 postgres:16-alpine
+until docker exec pg-test pg_isready -U station -d station_health_test >/dev/null 2>&1; do sleep 1; done
 export TEST_DATABASE_URL=postgresql+psycopg://station:station@localhost:5433/station_health_test
-pytest --cov --cov-fail-under=90  # 107 passed, about 97% coverage
+pytest --cov --cov-fail-under=90  # 108 passed, about 97% coverage
 docker rm -f pg-test
 ```
 

@@ -125,3 +125,13 @@ def test_a_deeply_nested_batch_item_is_quarantined_and_the_rest_accepted(client,
     assert resp.status_code == 200, resp.text
     assert resp.json()["accepted"] == 1
     assert resp.json()["rejected"]["invalid"] == 1
+
+
+def test_a_non_ascii_admin_key_is_401_not_500(client):
+    # Starlette decodes header bytes as latin-1; hmac.compare_digest raises on non-ASCII str.
+    response = client.post(
+        "/api/v1/stations",
+        json={"station_id": "ADM-001", "region": "south"},
+        headers={"X-Admin-Key": "caf\xe9-not-the-key".encode("latin-1")},
+    )
+    assert response.status_code == 401

@@ -62,7 +62,7 @@ def require_admin(
 ) -> None:
     # compare_digest takes the same time whether the first or the last character differs,
     # so response timing does not leak how much of a guessed key was right.
-    if key is None or not hmac.compare_digest(key, settings.admin_api_key):
+    if key is None or not hmac.compare_digest(key.encode(), settings.admin_api_key.encode()):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "missing or invalid X-Admin-Key")
 
 

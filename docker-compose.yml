@@ -14,7 +14,7 @@ services:
       POSTGRES_PASSWORD: station  # local development only
       POSTGRES_DB: station_health
     ports:
-      - "5432:5432"  # exposed so the integration tests can run against it from the host
+      - "127.0.0.1:5432:5432"  # host-only, for psql or a DB client; tests use their own database
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
